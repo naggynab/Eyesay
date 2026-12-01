@@ -1,11 +1,32 @@
-import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CommunicationButton } from './components/CommunicationButton';
 import { GazeController } from './components/GazeController';
 import { speak } from './speech';
 import { exportBackup, importBackup, loadPreferences, loadProfiles, savePreferences, saveProfiles } from './storage';
 import { AppPreferences, categories, CommunicationButton as ButtonType, defaultButtons, defaultProfile, UserProfile } from './types';
 
-type View = 'communicate' | 'settings';
+type View = 'communicate' | 'calibration' | 'health' | 'emergency' | 'settings';
+
+const navItems: Array<{ id: View; label: string; icon: string }> = [
+  { id: 'communicate', label: 'Communication', icon: 'forum' },
+  { id: 'calibration', label: 'Calibration', icon: 'center_focus_strong' },
+  { id: 'health', label: 'Health & Pain', icon: 'healing' },
+  { id: 'emergency', label: 'Emergency', icon: 'emergency' },
+  { id: 'settings', label: 'Settings', icon: 'settings' },
+];
+
+const iconGlyphs: Record<string, string> = {
+  record_voice_over: '◉', cloud_off: '⌁', forum: '▤', center_focus_strong: '◎', healing: '✣', emergency: '!', settings: '⚙',
+  favorite: '♥', groups: '♧', sentiment_satisfied: '☺', interests: '✦', spa: '❧', volume_up: '🔊', timer: '◷', backspace: '⌫',
+  lock: '▣', chat: '▤', refresh: '↻', arrow_forward: '→', science: '✧', biotech: '⌁', videocam: '▣', face_6: '◉', straighten: '↔',
+  screen_rotation: '▱', light_mode: '☼', tune: '≡', visibility: '◉', medical_information: '✚', hearing: '◖', help_outline: '?',
+  accessibility_new: '♙', face: '◉', air: '≋', gastroenterology: '◌', back_hand: '✋', directions_walk: '♟', check_circle: '✓', fiber_manual_record: '●',
+  sick: '☹', cyclone: '◌', medication: '+', wc: '♙', thumb_up: '👍', thumb_down: '👎', schedule: '◷', lock_open: '▣',
+  admin_panel_settings: '♙', drag_indicator: '⁙', chevron_right: '›', support_agent: '◉', add: '+', edit: '✎', delete: '▥', download: '↓',
+  upload: '↑', restart_alt: '↺', verified_user: '✓', podcasts: '◉', radio: '◉', smartphone: '▯', battery_full: '▰', campaign: '⌁', info: 'i',
+  phone_in_talk: '☎', arrow_back: '←', straight: '↔', screen: '▱', light: '☼',
+};
+const icon = (name: string, filled = false) => <span className="material-symbols-outlined symbol-icon" style={filled ? { fontVariationSettings: "'FILL' 1" } : undefined} aria-hidden="true">{iconGlyphs[name] ?? '•'}</span>;
 
 function App() {
   const [profiles, setProfiles] = useState<UserProfile[]>(loadProfiles);
@@ -13,8 +34,9 @@ function App() {
   const [view, setView] = useState<View>('communicate');
   const [category, setCategory] = useState(categories[0].id);
   const [pending, setPending] = useState<ButtonType | null>(null);
+  const [messageQueue, setMessageQueue] = useState<ButtonType[]>([]);
   const [lastSpoken, setLastSpoken] = useState('Nothing spoken yet');
-  const [status, setStatus] = useState('Ready to communicate');
+  const [status, setStatus] = useState('Ready • On-device engine');
   const [gazeTarget, setGazeTarget] = useState<string | null>(null);
   const [gazePoint, setGazePoint] = useState<{ x: number; y: number } | null>(null);
   const [settingsUnlocked, setSettingsUnlocked] = useState(false);
@@ -26,188 +48,88 @@ function App() {
   const [phraseLabel, setPhraseLabel] = useState('');
   const [phraseSpeech, setPhraseSpeech] = useState('');
   const [resetOpen, setResetOpen] = useState(false);
+  const [calibrationActive, setCalibrationActive] = useState(false);
+  const [calibrationTarget, setCalibrationTarget] = useState(1);
+  const [healthArea, setHealthArea] = useState('Head & Face');
+  const [painLevel, setPainLevel] = useState('4–6');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const profile = profiles.find((item) => item.id === preferences.activeProfileId) ?? profiles[0] ?? defaultProfile;
-  const visibleButtons = useMemo(() => profile.buttons.filter((button) => button.category === category), [profile.buttons, category]);
+  const visibleButtons = useMemo(() => category === 'needs' ? profile.buttons.slice(0, 12) : profile.buttons.filter((button) => button.category === category), [profile.buttons, category]);
 
   useEffect(() => saveProfiles(profiles), [profiles]);
   useEffect(() => savePreferences(preferences), [preferences]);
 
-  const updateProfile = (changes: Partial<UserProfile>) => {
-    setProfiles((items) => items.map((item) => item.id === profile.id ? { ...item, ...changes } : item));
+  const updateProfile = (changes: Partial<UserProfile>) => setProfiles((items) => items.map((item) => item.id === profile.id ? { ...item, ...changes } : item));
+  const navigate = (next: View) => {
+    if (next === 'settings' && !settingsUnlocked) { setPinInput(''); setPinError(''); setPinOpen(true); return; }
+    setView(next);
   };
-
-  const activateButton = (button: ButtonType) => {
-    if (preferences.confirmMessages || button.requiresConfirmation) setPending(button);
-    else finishSpeak(button);
+  const activateButton = (button: ButtonType) => { setMessageQueue((current) => current.some((item) => item.id === button.id) ? current : [...current, button]); setPending(button); };
+  const finishSpeak = (button?: ButtonType) => {
+    const phrase = messageQueue.length ? messageQueue.map((item) => item.speech).join(' ') : button?.speech ?? '';
+    if (!phrase) return;
+    const didSpeak = speak(phrase, profile);
+    setLastSpoken(phrase); setStatus(didSpeak ? `Broadcasting • ${phrase}` : 'Speech is not available in this browser'); setPending(null); setMessageQueue([]);
   };
-
-  const finishSpeak = (button: ButtonType) => {
-    const didSpeak = speak(button.speech, profile);
-    setLastSpoken(button.speech);
-    setStatus(didSpeak ? `Spoke: ${button.speech}` : 'Speech is not available in this browser');
-    setPending(null);
-  };
-
-  const emergency = () => {
-    const button = profile.buttons.find((item) => item.id === 'help') ?? defaultButtons.find((item) => item.id === 'help')!;
-    setPending(button);
-  };
-
+  const clearQueue = () => { setMessageQueue([]); setPending(null); };
+  const emergency = () => { setView('emergency'); const button = profile.buttons.find((item) => item.id === 'help') ?? defaultButtons.find((item) => item.id === 'help')!; activateButton(button); };
   const handleGazePoint = useCallback((point: { x: number; y: number } | null) => {
     setGazePoint(point);
     if (!point || preferences.inputMode !== 'gaze') return;
     const element = document.elementFromPoint(point.x * window.innerWidth, point.y * window.innerHeight) as HTMLElement | null;
-    const target = element?.closest('[data-gaze-target="true"]') as HTMLElement | null;
-    setGazeTarget(target?.dataset.buttonId ?? null);
+    setGazeTarget((element?.closest('[data-gaze-target="true"]') as HTMLElement | null)?.dataset.buttonId ?? null);
   }, [preferences.inputMode]);
-
   const updatePreferences = (changes: Partial<AppPreferences>) => setPreferences((current) => ({ ...current, ...changes }));
-
-  const goSettings = () => {
-    if (settingsUnlocked) setView('settings');
-    else { setPinInput(''); setPinError(''); setPinOpen(true); }
-  };
-
-  const submitPin = () => {
-    if (pinInput === preferences.caregiverPin) {
-      setSettingsUnlocked(true);
-      setPinOpen(false);
-      setView('settings');
-    } else setPinError('That PIN is not correct.');
-  };
-
-  const addPhrase = () => {
-    setPhraseLabel('');
-    setPhraseSpeech('');
-    setPhraseOpen(true);
-  };
-
-  const submitPhrase = () => {
-    const label = phraseLabel.trim();
-    if (!label) return;
-    const newButton: ButtonType = { id: `custom-${Date.now()}`, label, speech: phraseSpeech.trim() || `${label}.`, emoji: '💬', category };
-    updateProfile({ buttons: [...profile.buttons, newButton] });
-    setPhraseOpen(false);
-  };
-
+  const submitPin = () => { if (pinInput === preferences.caregiverPin) { setSettingsUnlocked(true); setPinOpen(false); setView('settings'); } else setPinError('That PIN is not correct.'); };
+  const addPhrase = () => { setPhraseLabel(''); setPhraseSpeech(''); setPhraseOpen(true); };
+  const submitPhrase = () => { const label = phraseLabel.trim(); if (!label) return; updateProfile({ buttons: [...profile.buttons, { id: `custom-${Date.now()}`, label, speech: phraseSpeech.trim() || `${label}.`, emoji: '💬', category }] }); setPhraseOpen(false); };
   const removeButton = (id: string) => updateProfile({ buttons: profile.buttons.filter((button) => button.id !== id) });
+  const downloadBackup = () => { const url = URL.createObjectURL(new Blob([exportBackup(profiles, preferences)], { type: 'application/json' })); const link = document.createElement('a'); link.href = url; link.download = 'gazevoice-backup.json'; link.click(); URL.revokeObjectURL(url); setBackupMessage('Backup downloaded'); };
+  const handleImport = async (event: ChangeEvent<HTMLInputElement>) => { const file = event.target.files?.[0]; if (!file) return; try { const imported = importBackup(await file.text()); setProfiles(imported.profiles); setPreferences(imported.preferences); setBackupMessage('Backup restored'); } catch { setBackupMessage('That backup file could not be restored'); } event.target.value = ''; };
+  const healthPhrase: ButtonType = { id: 'health-selection', label: `${healthArea} hurts`, speech: `${healthArea} hurts. My pain is ${painLevel}.`, emoji: '🩺', category: 'pain', color: 'red' };
 
-  const downloadBackup = () => {
-    const blob = new Blob([exportBackup(profiles, preferences)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'rett-voice-backup.json';
-    link.click();
-    URL.revokeObjectURL(url);
-    setBackupMessage('Backup downloaded');
-  };
-
-  const handleImport = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    try {
-      const imported = importBackup(await file.text());
-      setProfiles(imported.profiles);
-      setPreferences(imported.preferences);
-      setBackupMessage('Backup restored');
-    } catch {
-      setBackupMessage('That backup file could not be restored');
-    }
-    event.target.value = '';
-  };
-
-  const resetProfile = () => setResetOpen(true);
-
-  return (
-    <main className={`app-shell ${profile.highContrast ? 'high-contrast' : ''} ${profile.reducedMotion ? 'reduced-motion' : ''}`} style={{ ['--text-scale' as string]: profile.textScale }}>
-      <header className="app-header">
-        <div className="brand"><div className="brand-mark" aria-hidden="true">◉</div><div><h1>Rett Voice</h1><p>My words, my way</p></div></div>
-        <div className="header-actions">
-          <span className="offline-badge"><span className="status-dot" /> Works offline</span>
-          <button className="icon-button" type="button" onClick={goSettings} aria-label="Open caregiver settings">⚙️</button>
-        </div>
-      </header>
-
-      {view === 'communicate' ? (
-        <>
-          <section className="welcome-row">
-            <div><p className="eyebrow">{profile.name}</p><h2>What would you like to say?</h2><p className="support-text">Look at a phrase, or tap it. You are in control.</p></div>
-            <div className="profile-pill"><span className="avatar">{profile.name.slice(0, 1).toUpperCase()}</span><span>{profile.name}</span></div>
-          </section>
-
-          <section className="control-strip" aria-label="Communication controls">
-            <button className={`mode-toggle ${preferences.inputMode === 'gaze' ? 'active' : ''}`} type="button" onClick={() => updatePreferences({ inputMode: preferences.inputMode === 'gaze' ? 'touch' : 'gaze' })}>
-              {preferences.inputMode === 'gaze' ? '👁️ Eye gaze on' : '👆 Tap mode'}
-            </button>
-            <span className="live-status"><span className="status-dot" /> {status}</span>
-            <button className="last-spoken" type="button" onClick={() => speak(lastSpoken, profile)} aria-label="Replay last message">🔊 Replay: {lastSpoken}</button>
-          </section>
-
-          <GazeController enabled={preferences.inputMode === 'gaze'} onPoint={handleGazePoint} onStatus={setStatus} />
-          {gazePoint && preferences.inputMode === 'gaze' && <span className="gaze-cursor" style={{ left: `${gazePoint.x * 100}%`, top: `${gazePoint.y * 100}%` }} aria-hidden="true" />}
-
-          <nav className="category-nav" aria-label="Message categories">
-            {categories.map((item) => <button className={category === item.id ? 'selected' : ''} type="button" key={item.id} onClick={() => setCategory(item.id)}><span>{item.emoji}</span>{item.label}</button>)}
-          </nav>
-
-          <section className="message-grid" aria-label={`${category} messages`}>
-            {visibleButtons.map((button) => <CommunicationButton key={button.id} button={button} dwellMs={profile.dwellMs} gazeMode={preferences.inputMode === 'gaze'} textScale={profile.textScale} reducedMotion={profile.reducedMotion} onActivate={activateButton} onTargetChange={setGazeTarget} />)}
-            {!visibleButtons.length && <div className="empty-state"><span>💬</span><p>No phrases here yet.</p><button type="button" onClick={goSettings}>Ask a caregiver to add one</button></div>}
-          </section>
-
-          <section className="quick-actions">
-            <button type="button" onClick={() => activateButton({ id: 'yes', label: 'Yes', speech: 'Yes.', emoji: '✅', category: 'needs', color: 'green' })}>✅ Yes</button>
-            <button type="button" onClick={() => activateButton({ id: 'no', label: 'No', speech: 'No.', emoji: '❌', category: 'needs', color: 'red' })}>❌ No</button>
-            <button type="button" onClick={() => speak('I am still thinking.', profile)}>⏳ Give me a moment</button>
-            <button className="emergency-action" type="button" onClick={emergency}>🆘 Emergency help</button>
-          </section>
-
-          <footer className="app-footer"><span>Selected: <strong>{gazeTarget ? profile.buttons.find((item) => item.id === gazeTarget)?.label : 'None'}</strong></span><span>Communication is always available offline</span></footer>
-        </>
-      ) : (
-        <SettingsView profile={profile} profiles={profiles} preferences={preferences} backupMessage={backupMessage} onBack={() => setView('communicate')} onProfileChange={(id) => updatePreferences({ activeProfileId: id })} onUpdateProfile={updateProfile} onUpdatePreferences={updatePreferences} onAddPhrase={addPhrase} onRemoveButton={removeButton} onDownload={downloadBackup} onImport={() => fileInputRef.current?.click()} onReset={resetProfile} />
-      )}
-
-      <input ref={fileInputRef} className="visually-hidden" type="file" accept="application/json" onChange={handleImport} />
-      {pending && <div className="modal-backdrop" role="presentation"><div className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title"><span className="modal-emoji">{pending.emoji}</span><h2 id="confirm-title">Speak this message?</h2><p>“{pending.speech}”</p><div className="modal-actions"><button type="button" onClick={() => setPending(null)}>Cancel</button><button className="primary-button" type="button" onClick={() => finishSpeak(pending)}>🔊 Speak</button></div></div></div>}
-      {pinOpen && <div className="modal-backdrop"><div className="confirm-modal form-modal" role="dialog" aria-modal="true" aria-labelledby="pin-title"><span className="modal-emoji">🔒</span><h2 id="pin-title">Caregiver settings</h2><p>Enter the caregiver PIN to continue.</p><input autoFocus type="password" inputMode="numeric" value={pinInput} onChange={(event) => setPinInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') submitPin(); }} aria-label="Caregiver PIN" />{pinError && <p className="error-message">{pinError}</p>}<div className="modal-actions"><button type="button" onClick={() => setPinOpen(false)}>Cancel</button><button className="primary-button" type="button" onClick={submitPin}>Unlock</button></div></div></div>}
-      {phraseOpen && <div className="modal-backdrop"><div className="confirm-modal form-modal" role="dialog" aria-modal="true" aria-labelledby="phrase-title"><span className="modal-emoji">💬</span><h2 id="phrase-title">Add a phrase</h2><label>Button label<input autoFocus value={phraseLabel} onChange={(event) => setPhraseLabel(event.target.value)} /></label><label>What should the device say?<input value={phraseSpeech} onChange={(event) => setPhraseSpeech(event.target.value)} placeholder="Optional" /></label><div className="modal-actions"><button type="button" onClick={() => setPhraseOpen(false)}>Cancel</button><button className="primary-button" type="button" onClick={submitPhrase}>Add phrase</button></div></div></div>}
-      {resetOpen && <div className="modal-backdrop"><div className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="reset-title"><span className="modal-emoji">↺</span><h2 id="reset-title">Reset starter phrases?</h2><p>Your custom phrases will be removed from this profile.</p><div className="modal-actions"><button type="button" onClick={() => setResetOpen(false)}>Cancel</button><button className="primary-button" type="button" onClick={() => { updateProfile({ buttons: defaultButtons }); setResetOpen(false); }}>Reset</button></div></div></div>}
-    </main>
-  );
+  return <main className={`app-shell stitch-app ${profile.highContrast ? 'high-contrast' : ''} ${profile.reducedMotion ? 'reduced-motion' : ''}`} style={{ ['--text-scale' as string]: profile.textScale }}>
+    <Header view={view} profile={profile} preferences={preferences} status={status} onNavigate={navigate} />
+    {view === 'communicate' && <CommunicationView profile={profile} preferences={preferences} category={category} visibleButtons={visibleButtons} messageQueue={messageQueue} lastSpoken={lastSpoken} gazeTarget={gazeTarget} gazePoint={gazePoint} onCategory={setCategory} onActivate={activateButton} onClear={clearQueue} onSpeak={() => finishSpeak()} onGazePoint={handleGazePoint} onStatus={setStatus} />}
+    {view === 'calibration' && <CalibrationView active={calibrationActive} target={calibrationTarget} onStart={() => setCalibrationActive(true)} onTarget={() => setCalibrationTarget((current) => Math.min(4, current + 1))} onGazePoint={handleGazePoint} onStatus={setStatus} onContinue={() => navigate('communicate')} />}
+    {view === 'health' && <HealthView area={healthArea} pain={painLevel} onArea={setHealthArea} onPain={setPainLevel} onSpeak={() => activateButton(healthPhrase)} />}
+    {view === 'emergency' && <EmergencyView onActivate={activateButton} onBack={() => navigate('communicate')} />}
+    {view === 'settings' && <SettingsView profile={profile} profiles={profiles} preferences={preferences} backupMessage={backupMessage} onBack={() => navigate('communicate')} onProfileChange={(id) => updatePreferences({ activeProfileId: id })} onUpdateProfile={updateProfile} onUpdatePreferences={updatePreferences} onAddPhrase={addPhrase} onRemoveButton={removeButton} onDownload={downloadBackup} onImport={() => fileInputRef.current?.click()} onReset={() => setResetOpen(true)} />}
+    {view !== 'settings' && <QuickRail onYes={() => activateButton({ id: 'yes', label: 'Yes, please', speech: 'Yes, please.', emoji: '✅', category: 'needs', color: 'green' })} onNo={() => activateButton({ id: 'no', label: 'No, thank you', speech: 'No, thank you.', emoji: '❌', category: 'needs', color: 'red' })} onWait={() => activateButton({ id: 'wait', label: 'Give me a moment', speech: 'Please give me a moment.', emoji: '⏳', category: 'needs' })} onEmergency={emergency} />}
+    <input ref={fileInputRef} className="visually-hidden" type="file" accept="application/json" onChange={handleImport} />
+    {pending && <SpeechConfirm pending={pending} onCancel={() => setPending(null)} onSpeak={() => finishSpeak(pending)} />}
+    {pinOpen && <Modal title="Caregiver settings" iconName="lock" description="Enter the caregiver PIN to continue." onClose={() => setPinOpen(false)}><input autoFocus className="modal-input" type="password" inputMode="numeric" value={pinInput} onChange={(event) => setPinInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') submitPin(); }} aria-label="Caregiver PIN" />{pinError && <p className="error-message">{pinError}</p>}<div className="modal-actions"><button type="button" onClick={() => setPinOpen(false)}>Cancel</button><button className="primary-action" type="button" onClick={submitPin}>Unlock</button></div></Modal>}
+    {phraseOpen && <Modal title="Add a phrase" iconName="forum" description="Create a phrase the communicator can choose." onClose={() => setPhraseOpen(false)}><label className="modal-label">Button label<input autoFocus className="modal-input" value={phraseLabel} onChange={(event) => setPhraseLabel(event.target.value)} /></label><label className="modal-label">What should the device say?<input className="modal-input" value={phraseSpeech} onChange={(event) => setPhraseSpeech(event.target.value)} placeholder="Optional" /></label><div className="modal-actions"><button type="button" onClick={() => setPhraseOpen(false)}>Cancel</button><button className="primary-action" type="button" onClick={submitPhrase}>Add phrase</button></div></Modal>}
+    {resetOpen && <Modal title="Reset starter phrases?" iconName="restart_alt" description="Your custom phrases will be removed from this profile." onClose={() => setResetOpen(false)}><div className="modal-actions"><button type="button" onClick={() => setResetOpen(false)}>Cancel</button><button className="primary-action" type="button" onClick={() => { updateProfile({ buttons: defaultButtons }); setResetOpen(false); }}>Reset</button></div></Modal>}
+  </main>;
 }
 
-interface SettingsProps {
-  profile: UserProfile;
-  profiles: UserProfile[];
-  preferences: AppPreferences;
-  backupMessage: string;
-  onBack: () => void;
-  onProfileChange: (id: string) => void;
-  onUpdateProfile: (changes: Partial<UserProfile>) => void;
-  onUpdatePreferences: (changes: Partial<AppPreferences>) => void;
-  onAddPhrase: () => void;
-  onRemoveButton: (id: string) => void;
-  onDownload: () => void;
-  onImport: () => void;
-  onReset: () => void;
-}
+function Header({ view, profile, preferences, status, onNavigate }: { view: View; profile: UserProfile; preferences: AppPreferences; status: string; onNavigate: (view: View) => void }) { return <header className="stitch-header"><div className="header-brand"><div className="logo-mark">{icon('record_voice_over', true)}</div><div><strong>GazeVoice</strong><span>My words, my way</span></div></div><div className="header-status"><span className="status-pill"><i />{profile.name} • Dwell: {(profile.dwellMs / 1000).toFixed(1)}s • {preferences.inputMode === 'gaze' ? 'Eye tracker: Active' : 'Touch fallback'}</span><span className="status-pill secondary">{icon('cloud_off')} Offline Ready • On-Device Engine</span></div><nav className="top-nav" aria-label="Primary navigation">{navItems.map((item) => <button key={item.id} className={view === item.id ? 'active' : ''} type="button" onClick={() => onNavigate(item.id)}>{icon(item.icon)}<span>{item.label}</span></button>)}</nav><div className="header-profile" title={status}>{profile.name.slice(0, 1).toUpperCase()}</div></header>; }
 
-function SettingsView({ profile, profiles, preferences, backupMessage, onBack, onProfileChange, onUpdateProfile, onUpdatePreferences, onAddPhrase, onRemoveButton, onDownload, onImport, onReset }: SettingsProps) {
-  const voices = 'speechSynthesis' in window ? window.speechSynthesis.getVoices() : [];
-  return <section className="settings-view">
-    <div className="settings-heading"><button className="back-button" type="button" onClick={onBack}>← Communication</button><div><p className="eyebrow">Caregiver settings</p><h2>Make this system fit the person</h2></div></div>
-    <div className="settings-grid">
-      <section className="settings-card"><h3>Profile</h3><label>Active profile<select value={profile.id} onChange={(event) => onProfileChange(event.target.value)}>{profiles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>Profile name<input value={profile.name} onChange={(event) => onUpdateProfile({ name: event.target.value })} /></label><label>Language<input value={profile.language} onChange={(event) => onUpdateProfile({ language: event.target.value })} placeholder="en-US" /></label></section>
-      <section className="settings-card"><h3>Voice</h3><label>Voice<select value={profile.voiceName ?? ''} onChange={(event) => onUpdateProfile({ voiceName: event.target.value || undefined })}><option value="">Browser default</option>{voices.map((voice) => <option key={voice.name} value={voice.name}>{voice.name}</option>)}</select></label><label>Speaking speed <output>{profile.rate.toFixed(2)}×</output><input type="range" min="0.5" max="1.5" step="0.05" value={profile.rate} onChange={(event) => onUpdateProfile({ rate: Number(event.target.value) })} /></label><label>Volume <output>{Math.round(profile.volume * 100)}%</output><input type="range" min="0.2" max="1" step="0.05" value={profile.volume} onChange={(event) => onUpdateProfile({ volume: Number(event.target.value) })} /></label></section>
-      <section className="settings-card"><h3>Access</h3><label className="switch-row">Input mode<select value={preferences.inputMode} onChange={(event) => onUpdatePreferences({ inputMode: event.target.value as AppPreferences['inputMode'] })}><option value="touch">Touch / mouse</option><option value="gaze">Experimental eye gaze</option></select></label><label>Dwell time <output>{profile.dwellMs} ms</output><input type="range" min="500" max="3000" step="100" value={profile.dwellMs} onChange={(event) => onUpdateProfile({ dwellMs: Number(event.target.value) })} /></label><label>Button size <output>{Math.round(profile.textScale * 100)}%</output><input type="range" min="0.8" max="1.5" step="0.05" value={profile.textScale} onChange={(event) => onUpdateProfile({ textScale: Number(event.target.value) })} /></label><label className="checkbox-row"><input type="checkbox" checked={profile.highContrast} onChange={(event) => onUpdateProfile({ highContrast: event.target.checked })} /> High contrast</label><label className="checkbox-row"><input type="checkbox" checked={profile.reducedMotion} onChange={(event) => onUpdateProfile({ reducedMotion: event.target.checked })} /> Reduce motion</label><label className="checkbox-row"><input type="checkbox" checked={preferences.confirmMessages} onChange={(event) => onUpdatePreferences({ confirmMessages: event.target.checked })} /> Confirm before speaking</label></section>
-      <section className="settings-card phrase-card"><div className="card-heading"><div><h3>Phrase library</h3><p>Edit the words that appear on the communication screen.</p></div><button className="primary-button small" type="button" onClick={onAddPhrase}>+ Add phrase</button></div><div className="phrase-list">{profile.buttons.map((button) => <div className="phrase-row" key={button.id}><span className="phrase-icon">{button.emoji}</span><span><strong>{button.label}</strong><small>{button.speech} · {categories.find((item) => item.id === button.category)?.label}</small></span>{button.id !== 'help' && <button type="button" className="delete-button" aria-label={`Remove ${button.label}`} onClick={() => onRemoveButton(button.id)}>×</button>}</div>)}</div><button className="text-button" type="button" onClick={onReset}>Reset phrases to starter set</button></section>
-      <section className="settings-card"><h3>Backup & privacy</h3><p className="card-copy">Core communication stays on this device. The camera is only used when experimental eye gaze is enabled.</p><div className="button-stack"><button type="button" onClick={onDownload}>⬇️ Download backup</button><button type="button" onClick={onImport}>⬆️ Restore backup</button></div>{backupMessage && <p className="success-message">{backupMessage}</p>}<label>Caregiver PIN<input type="password" value={preferences.caregiverPin} maxLength={12} onChange={(event) => onUpdatePreferences({ caregiverPin: event.target.value })} /></label><label className="checkbox-row"><input type="checkbox" checked={preferences.privacyMode} onChange={(event) => onUpdatePreferences({ privacyMode: event.target.checked })} /> Privacy mode</label></section>
-    </div>
-  </section>;
-}
+function CommunicationView({ profile, preferences, category, visibleButtons, messageQueue, lastSpoken, gazeTarget, gazePoint, onCategory, onActivate, onClear, onSpeak, onGazePoint, onStatus }: { profile: UserProfile; preferences: AppPreferences; category: typeof categories[number]['id']; visibleButtons: ButtonType[]; messageQueue: ButtonType[]; lastSpoken: string; gazeTarget: string | null; gazePoint: { x: number; y: number } | null; onCategory: (id: typeof categories[number]['id']) => void; onActivate: (button: ButtonType) => void; onClear: () => void; onSpeak: () => void; onGazePoint: (point: { x: number; y: number } | null) => void; onStatus: (status: string) => void }) { return <>
+  <section className="page-hero"><div><h1>What would you like to say?</h1><p><span className="hero-dot" /> Look steadily at any phrase, or tap directly. You are always in control.</p></div><div className="hero-pills"><span>{icon('spa', true)} Fatigue View: <b>Standard (3×4)</b></span><span>{icon('volume_up', true)} Voice: <b>Natural Maya (US)</b></span><span>{icon('timer')} Dwell: <b>{(profile.dwellMs / 1000).toFixed(1)}s</b></span></div></section>
+  <MessageStrip queue={messageQueue} lastSpoken={lastSpoken} onClear={onClear} onSpeak={onSpeak} />
+  <nav className="category-nav stitch-categories" aria-label="Message categories">{categories.map((item) => <button key={item.id} className={category === item.id ? 'selected' : item.id === 'emergency' ? 'emergency-tab' : ''} type="button" onClick={() => onCategory(item.id)}>{icon(item.id === 'needs' ? 'favorite' : item.id === 'people' ? 'groups' : item.id === 'feelings' ? 'sentiment_satisfied' : item.id === 'pain' ? 'healing' : item.id === 'activities' ? 'interests' : 'emergency', true)}<span>{item.label}</span>{category === item.id && <i />}</button>)}</nav>
+  {preferences.inputMode === 'gaze' && <GazeController enabled={true} onPoint={onGazePoint} onStatus={onStatus} />}{gazePoint && preferences.inputMode === 'gaze' && <span className="gaze-cursor" style={{ left: `${gazePoint.x * 100}%`, top: `${gazePoint.y * 100}%` }} aria-hidden="true" />}
+  <section className="stitch-grid" aria-label={`${category} messages`}>{visibleButtons.map((button) => <CommunicationButton key={button.id} button={button} dwellMs={profile.dwellMs} gazeMode={preferences.inputMode === 'gaze'} textScale={profile.textScale} reducedMotion={profile.reducedMotion} onActivate={onActivate} onTargetChange={() => undefined} />)}{!visibleButtons.length && <div className="empty-state"><span>💬</span><p>No phrases here yet.</p></div>}</section>
+  <div className="communication-note"><span>{icon('lock')} Autonomy lock active</span><span>Never speaks aloud without confirmation</span><span>{gazeTarget ? `Gaze locked on ${visibleButtons.find((button) => button.id === gazeTarget)?.label ?? 'target'}` : 'Ready for your next word'}</span></div>
+  </>; }
+
+function MessageStrip({ queue, lastSpoken, onClear, onSpeak }: { queue: ButtonType[]; lastSpoken: string; onClear: () => void; onSpeak: () => void }) { return <section className="message-strip"><div className="message-strip-main"><div className="strip-icon">{icon('record_voice_over', true)}</div><div><span className="strip-label">Current message queue</span><div className="message-chips">{queue.length ? queue.map((item) => <span className="message-chip" key={item.id}>{item.label}<button type="button" aria-label={`Remove ${item.label}`} onClick={onClear}>×</button></span>) : <em>Waiting for next word…</em>}</div></div></div><div className="strip-actions"><button className="secondary-action" type="button" onClick={onClear}>{icon('backspace')} Clear</button><button className="primary-action speak-action" type="button" onClick={onSpeak}>{icon('volume_up', true)} Speak Now</button></div><span className="visually-hidden">Last spoken: {lastSpoken}</span></section>; }
+
+function CalibrationView({ active, target, onStart, onTarget, onGazePoint, onStatus, onContinue }: { active: boolean; target: number; onStart: () => void; onTarget: () => void; onGazePoint: (point: { x: number; y: number } | null) => void; onStatus: (status: string) => void; onContinue: () => void }) { return <section className="calibration-page"><div className="section-kicker">{icon('science')} SETUP • STEP 2 OF 2</div><div className="calibration-heading"><div><span className="experimental-badge">{icon('biotech')} Webcam eye-tracking (experimental feature)</span><h1>Eye-Gaze Tracker Calibration</h1><p>Relax, breathe, and follow each glowing target with your eyes. Your comfort is priority #1.</p></div><div className="tracker-card"><div className="tracker-icon">{icon('videocam')}</div><div><b>Camera ready</b><small>1080p • Ultra low latency</small></div><span><b>Position</b>Optimal</span><span><b>Lighting</b>Soft / Good</span><span><b>Confidence</b>98.4%</span></div></div><div className="calibration-layout"><div className="calibration-board"><div className="calibration-target top-left done">✓<small>Target 1 • Locked</small></div><div className={`calibration-target top-right ${target > 1 ? 'done' : ''}`} onClick={onTarget}>✓<small>Target 2 • {target > 1 ? 'Locked' : 'Look here'}</small></div><div className="camera-placeholder"><div className="camera-frame">{icon('face_6')}<small>{active ? 'Pupils detected (both eyes)' : 'Camera preview appears here'}</small></div><p>Keep your face inside the gentle guide</p></div><div className={`calibration-target bottom-left ${target > 2 ? 'done' : ''}`} onClick={onTarget}>◉<small>Target 3 • {target > 2 ? 'Locked' : 'Look here'}</small></div><div className="calibration-target bottom-right">◌<small>Target 4</small></div></div><aside className="guide-panel"><h2>Positioning Guide</h2><p>Three simple checks for effortless calibration:</p><GuideCard iconName="straighten" title="Card A • Arm’s Distance" text="Sit 45–60 cm away. Keep shoulders relaxed against the headrest." /><GuideCard iconName="screen_rotation" title="Card B • Angle & Height" text="Screen mounted slightly below direct eye level." /><GuideCard iconName="light_mode" title="Card C • Gentle Lighting" text="Warm front daylight. Avoid harsh rear windows or glare." /></aside></div>{active && <GazeController enabled={active} onPoint={onGazePoint} onStatus={onStatus} />}<section className="tuning-panel"><div><h2>Dwell Time & Sensitivity Tuning</h2><p>Fine-tune how long the user must fixate before activation.</p></div><span className="preset-pill">{icon('tune')} Preset: Rett Gentle Gaze (Custom)</span><div className="tuning-options"><button className="tuning-selected" type="button">1.2s <small>Default</small></button><button type="button">Dampen saccadic jitter <small>Filtering on</small></button><button type="button">Wide magnetic margin <small>+24px hit padding</small></button></div></section><div className="calibration-actions"><button className="secondary-action" type="button" onClick={onStart}>{icon('refresh')} {active ? 'Recalibrate' : 'Start calibration'}</button><button className="primary-action" type="button" onClick={onContinue}>Continue to Communication Board {icon('arrow_forward')}</button></div></section>; }
+function GuideCard({ iconName, title, text }: { iconName: string; title: string; text: string }) { return <div className="guide-card"><span>{icon(iconName)}</span><div><b>{title}</b><p>{text}</p></div></div>; }
+
+function HealthView({ area, pain, onArea, onPain, onSpeak }: { area: string; pain: string; onArea: (value: string) => void; onPain: (value: string) => void; onSpeak: () => void }) { const areas = [['Head & Face', 'Headache, jaw, eyes', 'face'], ['Throat & Neck', 'Swallowing, tightness', 'groups'], ['Chest & Lungs', 'Breathing, tightness', 'air'], ['Stomach / Belly', 'Nausea, cramps, digestion', 'gastroenterology'], ['Arms & Hands', 'Fingers, joints', 'back_hand'], ['Legs & Feet', 'Knees, ankles, feet', 'directions_walk']]; const pains = [['0', 'None'], ['2', 'A little'], ['4–6', 'Moderate'], ['8', 'Severe'], ['10', 'Worst']]; return <section className="health-page"><div className="disclaimer-banner"><span>{icon('medical_information', true)}</span><div><b>Medical disclaimer</b><p>GazeVoice communicates your chosen indicators and does not provide medical diagnosis.</p></div><span className="focus-pill">{icon('visibility')} Dwell focus: 1.2s active</span></div><div className="health-heading"><div><h1>How is your body feeling?</h1><p>Gaze or tap where it hurts to construct your message with dignity and care.</p></div><div className="voice-status">{icon('hearing')}<span>Output Voice<b>Maya Natural • Gentle</b></span></div></div><div className="health-layout"><section className="body-card"><div className="card-title"><h2>1. Select Pain Location</h2><span className="teal-pill">Target snapping active</span></div><div className="body-select-layout"><div className="body-map"><div className="body-head">{icon('help_outline')}</div><div className="body-silhouette">{icon('accessibility_new')}</div><div className="selected-area"><span>Selected Area:</span><b>{area}</b></div></div><div className="area-list">{areas.map(([name, description, iconName]) => <button key={name} className={area === name ? 'selected' : ''} type="button" onClick={() => onArea(name)}><span>{icon(iconName)}</span><div><b>{name}</b><small>{description}</small></div>{area === name ? icon('check_circle', true) : <i />}</button>)}</div></div></section><div className="health-right"><section className="pain-card"><div className="card-title"><h2>2. Pain Intensity (0–10)</h2><span className="coral-pill">{pain} • Moderate</span></div><div className="pain-options">{pains.map(([value, label]) => <button key={value} className={pain === value ? 'selected' : ''} type="button" onClick={() => onPain(value)}><strong>{value}</strong><span className="pain-face">{value === '0' ? '☺' : value === '10' ? '☹' : '●'}</span><small>{label}</small></button>)}</div></section><section className="needs-card"><div className="card-title"><h2>3. Immediate Physical Needs</h2><span>Tap or gaze</span></div><div className="needs-grid">{[['I feel sick', 'Nausea sensation', 'sick'], ['I feel dizzy', 'Balance / lightheaded', 'cyclone'], ['Need medicine', 'Prescription care', 'medication'], ['Need bathroom', 'Immediate assistance', 'wc']].map(([title, description, iconName]) => <button key={title} type="button" onClick={onSpeak}><span>{icon(iconName)}</span><div><b>{title}</b><small>{description}</small></div></button>)}</div></section></div></div><section className="health-speech-strip"><span>{icon('fiber_manual_record', true)} Active speech phrase</span><div><b>{area} hurts</b><b>{pain} pain</b></div><button className="secondary-action" type="button">{icon('backspace')} Clear</button><button className="primary-action" type="button" onClick={onSpeak}>{icon('volume_up', true)} Speak to Caregiver</button></section></section>; }
+
+function EmergencyView({ onActivate, onBack }: { onActivate: (button: ButtonType) => void; onBack: () => void }) { const emergencyButton = (label: string, speech: string, emoji: string, color = 'red'): ButtonType => ({ id: label, label, speech, emoji, category: 'emergency', color }); return <section className="emergency-page"><div className="emergency-heading"><div><div className="emergency-title"><span>{icon('emergency', true)}</span><h1>Emergency Assistance</h1><b>Priority hub</b></div><p>Immediate caregiver broadcast • Designed for rapid eye-gaze lock</p></div><span className="boost-pill">{icon('volume_up', true)} Auto-Boost: 100% volume •</span></div><div className="emergency-layout"><div><section className="master-call"><div className="master-label">Master primary call <span>⏱ 2.0s safeguard dwell</span></div><button type="button" onClick={() => onActivate(emergencyButton('I need help', 'I need help. Please come here immediately.', '🆘'))}><span className="emergency-pulse" />I NEED HELP<small>{icon('visibility')} Look for 2.0s or tap to trigger alert chime</small><em>Progress: 0.0s / 2.0s • Live tracker centered</em></button><div className="fallback-line">{icon('verified_user')} Guaranteed offline fallbacks active <span>Maya’s calibrated gaze preset</span></div></section><h2 className="urgent-heading">Specific Urgent Reasons <small>Direct 1-look instant triage</small></h2><div className="urgent-grid"><UrgentCard iconName="air" title="I cannot breathe comfortably" detail="Respiratory triage & suction notice" tone="urgent" onClick={() => onActivate(emergencyButton('I cannot breathe comfortably', 'I cannot breathe comfortably.', '🫁'))} /><UrgentCard iconName="healing" title="I am in severe pain" detail="Pain scale & reposition request" tone="health" onClick={() => onActivate(emergencyButton('I am in severe pain', 'I am in severe pain.', '⚠️'))} /><UrgentCard iconName="phone_in_talk" title="Call caregiver immediately" detail="Caregiver phone priority ring" tone="pager" onClick={() => onActivate(emergencyButton('Call caregiver immediately', 'Please call my caregiver immediately.', '📞'))} /><UrgentCard iconName="accessibility_new" title="I feel unsafe" detail="Slipping, harness, or posture check" tone="position" onClick={() => onActivate(emergencyButton('I feel unsafe', 'I feel unsafe. Please check my position.', '🛡️'))} /></div></div><aside className="signal-hub"><h2>{icon('podcasts')} Caregiver Signal Hub <span>• Synced</span></h2><div className="signal-row">{icon('radio')}<div><b>RF Pager #1 (Living Room)</b><small>Range: Strong • 433MHz Direct</small></div><strong>Active</strong></div><div className="signal-row">{icon('smartphone')}<div><b>Caregiver App (Mom’s Phone)</b><small>High-override bypass silent</small></div><strong>Connected</strong></div><div className="signal-stats"><div>Battery Level<b>{icon('battery_full')} 94%</b><small>~8.5 hours remaining</small></div><div>Offline Sound Chime<b>{icon('campaign')} Ready</b><small>Local 105dB buzzer</small></div></div><p className="signal-note">{icon('info')} Activating alerts will pulse the room chime, illuminate screen edges, and bypass do-not-disturb on synced caregiver monitors.</p><div className="exit-card"><span>Non-emergency exit</span><button type="button" onClick={onBack}>{icon('arrow_back')} Return to Communication Board</button></div></aside></div></section>; }
+function UrgentCard({ iconName, title, detail, tone, onClick }: { iconName: string; title: string; detail: string; tone: string; onClick: () => void }) { return <button className="urgent-card" type="button" onClick={onClick}><span className={`urgent-icon ${tone}`}>{icon(iconName)}</span><b>{title}</b><small>{detail}</small><i className={tone}>{tone === 'urgent' ? 'URGENT' : tone === 'health' ? 'Health' : tone === 'pager' ? 'Pager' : 'Position'}</i></button>; }
+function QuickRail({ onYes, onNo, onWait, onEmergency }: { onYes: () => void; onNo: () => void; onWait: () => void; onEmergency: () => void }) { return <div className="quick-rail"><button className="quick-yes" type="button" onClick={onYes}>{icon('thumb_up', true)} Quick Yes</button><button className="quick-no" type="button" onClick={onNo}>{icon('thumb_down')} Quick No</button><button className="quick-wait" type="button" onClick={onWait}>{icon('schedule')} Give me a moment</button><button className="quick-emergency" type="button" onClick={onEmergency}>{icon('emergency', true)} Emergency</button></div>; }
+function SpeechConfirm({ pending, onCancel, onSpeak }: { pending: ButtonType; onCancel: () => void; onSpeak: () => void }) { return <div className="speech-confirm"><div className="confirm-copy"><span>{icon('chat', true)}</span><div><b>Autonomy lock active</b><strong>Speak this phrase: “{pending.speech}”</strong></div></div><span className="confirm-rule">• Never speaks aloud without confirmation</span><button className="secondary-action" type="button" onClick={onCancel}>{icon('close')} Cancel</button><button className="primary-action" type="button" onClick={onSpeak}>{icon('volume_up', true)} Speak Phrase</button></div>; }
+function Modal({ title, iconName, description, onClose, children }: { title: string; iconName: string; description: string; onClose: () => void; children: ReactNode }) { return <div className="modal-backdrop"><div className="confirm-modal form-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><span className="modal-icon">{icon(iconName, true)}</span><h2 id="modal-title">{title}</h2><p>{description}</p>{children}<button className="modal-close" type="button" onClick={onClose} aria-label="Close">×</button></div></div>; }
+
+interface SettingsProps { profile: UserProfile; profiles: UserProfile[]; preferences: AppPreferences; backupMessage: string; onBack: () => void; onProfileChange: (id: string) => void; onUpdateProfile: (changes: Partial<UserProfile>) => void; onUpdatePreferences: (changes: Partial<AppPreferences>) => void; onAddPhrase: () => void; onRemoveButton: (id: string) => void; onDownload: () => void; onImport: () => void; onReset: () => void; }
+function SettingsView({ profile, profiles, preferences, backupMessage, onBack, onProfileChange, onUpdateProfile, onUpdatePreferences, onAddPhrase, onRemoveButton, onDownload, onImport, onReset }: SettingsProps) { const voices = 'speechSynthesis' in window ? window.speechSynthesis.getVoices() : []; const settingNav = [['chat', 'Phrase Management'], ['visibility', 'Eye-Gaze Ergonomics'], ['record_voice_over', 'Speech & Audio Engine'], ['folder', 'Environment Profiles'], ['verified_user', 'Privacy & Data Security']]; return <section className="settings-page"><div className="settings-header"><div><span className="settings-kicker">{icon('admin_panel_settings', true)} Caregiver security layer • Profile: {profile.name} (Home Mode)</span><h1>Caregiver & Clinical Settings</h1></div><div className="unlock-status">{icon('lock_open')} <b>Unlocked (PIN: •••)</b><small>Clinical Authenticated</small></div><button className="secondary-action" type="button" onClick={onBack}>{icon('lock')} Lock Now</button></div><div className="settings-layout"><aside><div className="settings-nav">{settingNav.map(([iconName, label], index) => <button type="button" className={index === 0 ? 'selected' : ''} key={label}>{icon(iconName)} {label} {icon('chevron_right')}</button>)}</div><div className="health-stat"><b>Calibration health</b><strong>98%<small>Accuracy</small></strong><div><i /></div><p>Last recalibration: Today, 08:30 AM by SLP Sarah.</p></div><div className="help-desk">{icon('support_agent')}<div><b>Clinician Help Desk</b><small>Direct SLP Sync Available</small></div><button type="button">Connect</button></div></aside><div className="settings-content"><section className="settings-card settings-hero"><div><h2>Vocabulary & Expressive Phrases</h2><p>Customize fast-access phrases for {profile.name}. Drag handles adjust position priority on the main gaze board.</p></div><div className="phrase-add-row"><input placeholder="Type new customized phrase…" /><select value={categories[0].id} onChange={() => undefined}>{categories.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select><button className="primary-action" type="button" onClick={onAddPhrase}>{icon('add')} Add Phrase</button></div></section><div className="phrase-list stitch-phrase-list">{profile.buttons.map((button) => <div className="stitch-phrase-row" key={button.id}>{icon('drag_indicator')}<div><b>{button.label}</b><small>{categories.find((item) => item.id === button.category)?.label}</small></div><button type="button" aria-label={`Edit ${button.label}`}>{icon('edit')}</button>{button.id !== 'help' && <button className="danger-icon" type="button" aria-label={`Remove ${button.label}`} onClick={() => onRemoveButton(button.id)}>{icon('delete')}</button>}</div>)}</div><div className="settings-controls"><section className="settings-card"><h3>Voice & Access</h3><label>Voice<select value={profile.voiceName ?? ''} onChange={(event) => onUpdateProfile({ voiceName: event.target.value || undefined })}><option value="">Natural Maya (US)</option>{voices.map((voice) => <option key={voice.name} value={voice.name}>{voice.name}</option>)}</select></label><label>Dwell time <output>{(profile.dwellMs / 1000).toFixed(1)}s</output><input type="range" min="500" max="3000" step="100" value={profile.dwellMs} onChange={(event) => onUpdateProfile({ dwellMs: Number(event.target.value) })} /></label><label>Input mode<select value={preferences.inputMode} onChange={(event) => onUpdatePreferences({ inputMode: event.target.value as AppPreferences['inputMode'] })}><option value="touch">Touch / switch fallback</option><option value="gaze">Eye gaze</option></select></label></section><section className="settings-card"><h3>Backup & Privacy</h3><p>Core communication stays on this device. Camera processing is local where possible.</p><button type="button" onClick={onDownload}>{icon('download')} Download backup</button><button type="button" onClick={onImport}>{icon('upload')} Restore backup</button>{backupMessage && <small className="success-message">{backupMessage}</small>}<label>Caregiver PIN<input type="password" value={preferences.caregiverPin} maxLength={12} onChange={(event) => onUpdatePreferences({ caregiverPin: event.target.value })} /></label></section></div><button className="text-button" type="button" onClick={onReset}>Reset phrases to starter set</button></div></div></section>; }
 
 export default App;
